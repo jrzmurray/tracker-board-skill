@@ -146,6 +146,28 @@ test("ELK layout: null without deps, non-overlapping nodes, edges touch their no
   for (const n of L.nodes) assert.ok(n.x + n.w <= L.width && n.y + n.h <= L.height);
 });
 
+test("ELK layout: vertical and neutral draw phases as squares, horizontal as boxes", async () => {
+  const { layoutBoard, NODE_W, NODE_H, NODE_SQUARE } = await import("../skills/trackerboard/scripts/lib/layout.mjs");
+  const b = B.newBoard("sq");
+  B.insertWave(b, "A", { title: "Wave A", prefix: "A-" });
+  B.insertPhase(b, "A-1", { title: "first" });
+  B.insertPhase(b, "A-2", { title: "second", deps: ["A-1"] });
+  B.insertPhase(b, "A-3", { title: "third", deps: ["A-1"] });
+  B.insertWave(b, "B", { prefix: "B-" });
+  B.insertPhase(b, "B-1", { title: "fourth", deps: ["A-2", "A-3"] });
+  for (const mode of ["vertical", "neutral"]) {
+    const L = await layoutBoard(b, mode);
+    assert.equal(L.nodes.length, 4, mode);
+    for (const n of L.nodes) assert.deepEqual([n.w, n.h], [NODE_SQUARE, NODE_SQUARE], `${mode} ${n.id}`);
+    for (const a of L.nodes) for (const z of L.nodes) {
+      if (a === z) continue;
+      assert.ok(a.x + a.w <= z.x || z.x + z.w <= a.x || a.y + a.h <= z.y || z.y + z.h <= a.y, `${mode}: ${a.id} overlaps ${z.id}`);
+    }
+  }
+  const H = await layoutBoard(b, "horizontal");
+  for (const n of H.nodes) assert.deepEqual([n.w, n.h], [NODE_W, NODE_H], n.id);
+});
+
 test("HTML <code> and <strong> spans in text fields are stored as markdown backticks", () => {
   assert.equal(B.htmlToMarkdown("via <code>claimWorkers</code> and <CODE>a &lt; b</CODE>"), "via `claimWorkers` and `a < b`");
   assert.equal(B.htmlToMarkdown("<code>x`y</code>"), "`` x`y ``");

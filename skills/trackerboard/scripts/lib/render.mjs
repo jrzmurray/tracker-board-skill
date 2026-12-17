@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { layoutBoard } from "./layout.mjs";
+import { layoutAll } from "./layout.mjs";
 
 const TEMPLATE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "assets", "page.html");
 
@@ -55,13 +55,13 @@ export function renderStandalone(board) {
 // If the layout engine is unavailable the page falls back to its own simple
 // layering, so a missing dependency never blocks a status update.
 export async function docBody(board, { prStates, tree } = {}) {
-  let layout = null;
+  let layouts = null;
   try {
-    layout = await layoutBoard(board);
+    layouts = await layoutAll(board);
   } catch (e) {
     process.stderr.write(`warning: graph layout skipped (${e.code === "MODULE_NOT_FOUND" ? "elkjs not installed; run npm install in the trackerboard repo" : e.message})\n`);
   }
-  return { ...board, layout, ...(prStates ? { prStates } : {}), ...(tree ? { tree } : {}) };
+  return { ...board, layout: layouts?.horizontal ?? null, layouts, ...(prStates ? { prStates } : {}), ...(tree ? { tree } : {}) };
 }
 
 // The board document is published as this file next to the page.

@@ -1,6 +1,8 @@
-// Dependency-graph layout with ELK (layered, left to right, orthogonal edges).
-// The result is plain geometry in absolute coordinates; the page draws it as
-// SVG without any layout code of its own.
+// Dependency-graph layout with ELK (layered, orthogonal edges). Three modes
+// share the same nodes and edges and differ in footprint: horizontal (left to
+// right, the default), vertical (top to bottom) and neutral (wrapped towards a
+// square). The result is plain geometry in absolute coordinates; the page draws
+// it as SVG without any layout code of its own.
 
 import { createRequire } from "node:module";
 import { allPhases } from "./board.mjs";
@@ -17,13 +19,26 @@ function engine() {
 }
 
 // Every node is the same size so each layer forms one left-aligned column.
-// The page wraps "ID - title" over two lines of 11px mono inside it.
+// Horizontal draws a wide, short box: "ID - title" over two lines of 11px mono.
+// Vertical and neutral draw squares of NODE_SQUARE, so the label wraps over
+// more lines inside them.
 export const NODE_W = 232;
 export const NODE_H = 44;
+export const NODE_SQUARE = 120;
+const boxFor = (mode) => (mode === "horizontal" ? { w: NODE_W, h: NODE_H } : { w: NODE_SQUARE, h: NODE_SQUARE });
+
+export const MODES = ["horizontal", "vertical", "neutral"];
+// Mode-specific root options. Neutral folds long layers into rows (MULTI_EDGE
+// wrapping) and aims the whole drawing at a 1:1 aspect ratio. ELK ignores the
+// aspect ratio without wrapping.
+const MODE_OPTIONS = {
+  horizontal: { "elk.direction": "RIGHT" },
+  vertical: { "elk.direction": "DOWN" },
+  neutral: { "elk.direction": "RIGHT", "elk.aspectRatio": "1.0", "elk.layered.wrapping.strategy": "MULTI_EDGE" },
+};
 
 const ROOT_OPTIONS = {
   "elk.algorithm": "layered",
-  "elk.direction": "RIGHT",
   "elk.edgeRouting": "ORTHOGONAL",
   "elk.hierarchyHandling": "INCLUDE_CHILDREN",
   "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
@@ -38,14 +53,26 @@ const GROUP_OPTIONS = { "elk.padding": "[top=30,left=12,bottom=12,right=12]" };
 
 const sid = (i) => `n${i}`;
 
+// All modes at once, keyed by mode name; null when the board has no dependencies.
+export async function layoutAll(board) {
+  const out = {};
+  for (const mode of MODES) {
+    const L = await layoutBoard(board, mode);
+    if (!L) return null;
+    out[mode] = L;
+  }
+  return out;
+}
+
 // Returns null when no phase has a dependency (the page then omits the graph).
-export async function layoutBoard(board) {
+export async function layoutBoard(board, mode = "horizontal") {
   const entries = allPhases(board);
   if (!entries.some(({ phase }) => phase.deps.length)) return null;
 
   const index = new Map(entries.map(({ phase }, i) => [phase.id.toLowerCase(), i]));
   const grouped = board.waves.filter((w) => w.phases.length).length > 1;
-  const leaf = ({ phase }) => ({ id: sid(index.get(phase.id.toLowerCase())), width: NODE_W, height: NODE_H });
+  const box = boxFor(mode);
+  const leaf = ({ phase }) => ({ id: sid(index.get(phase.id.toLowerCase())), width: box.w, height: box.h });
 
   const children = grouped
     ? board.waves.filter((w) => w.phases.length).map((w, wi) => ({
@@ -63,12 +90,12 @@ export async function layoutBoard(board) {
     }
   });
 
-  const g = await engine().layout({ id: "root", layoutOptions: ROOT_OPTIONS, children, edges });
+  const g = await engine().layout({ id: "root", layoutOptions: { ...ROOT_OPTIONS, ...MODE_OPTIONS[mode] }, children, edges });
 
   // ELK coordinates are relative to the parent node (nodes) or to the
   // edge's container (edges); flatten both to absolute.
   const origin = new Map([["root", { x: 0, y: 0 }]]);
-  const out = { engine: "elk-layered", width: Math.ceil(g.width), height: Math.ceil(g.height), groups: [], nodes: [], edges: [] };
+  const out = { engine: "elk-layered", mode, width: Math.ceil(g.width), height: Math.ceil(g.height), groups: [], nodes: [], edges: [] };
   const groupWaves = board.waves.filter((w) => w.phases.length);
   const visit = (node, ox, oy) => {
     for (const c of node.children || []) {

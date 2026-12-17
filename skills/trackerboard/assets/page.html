@@ -47,6 +47,9 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
 .panel{background:var(--paper);border:1px solid var(--rule);border-radius:8px;padding:18px 20px;min-width:0}
 .bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--soft)}
 .bar span{display:block;height:100%}
+/* Per-phase slices: equal widths, with a 1px paper hairline between neighbours that does not take space from them. */
+.bar.slices span{flex:1 1 0;min-width:0}
+.bar.slices span+span{box-shadow:inset 1px 0 0 var(--paper)}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .chip{display:inline-flex;align-items:baseline;gap:6px;font:12px var(--mono);border:1px solid var(--rule);background:var(--paper);color:var(--ink);border-radius:999px;padding:3px 10px;cursor:pointer}
 .chip b{font-variant-numeric:tabular-nums}
@@ -55,6 +58,11 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
 .wavehead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-bottom:10px}
 .wavehead .wid{font:600 12px/18px var(--mono);color:var(--accent);background:var(--accent-tint);padding:1px 7px;border-radius:3px}
 .wavehead .count{font:12px var(--mono);color:var(--muted);margin-left:auto}
+/* Wave and lane headers: title, then the progress bar across the middle three fifths of the row, then the done count. */
+.wavehead.split{display:grid;grid-template-columns:1fr 3fr 1fr;gap:6px 0;flex-wrap:nowrap}
+.wavehead.split .whtitle{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;min-width:0}
+.wavehead.split .bar.mini{width:auto;align-self:center}
+.wavehead.split .count{margin-left:0;justify-self:end;white-space:nowrap}
 .lanegroup+.lanegroup{margin-top:18px}
 .lanehead{margin:0;padding:8px 2px}
 .lanehead h2,.lanehead h3{font:600 16px var(--display);margin:0}
@@ -91,8 +99,8 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
 .oglyph{display:inline-block;vertical-align:-2px;margin-left:7px;flex:none}
 .oglyph>*,.og>*{fill:hsl(var(--h) 70% var(--glyph-l))}
 .pcell{display:grid;grid-template-columns:14px minmax(0,1fr);gap:6px;align-items:start}
-.chev{display:inline-block;width:14px;text-align:center;color:var(--ink);opacity:.7;font:16px/18px var(--mono);transition:transform .15s}
-.phase>summary:hover .chev{color:var(--accent);opacity:1}
+.chev{display:inline-block;width:14px;text-align:center;color:var(--done);opacity:.9;font:16px/18px var(--mono);transition:transform .15s}
+.phase>summary:hover .chev{opacity:1}
 .cols>span:first-child{padding-left:20px}
 .phase[open] .chev{transform:rotate(90deg)}
 .body{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));padding:4px 10px 16px}
@@ -178,7 +186,20 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
   .with-issue .phase>summary>:nth-child(4){grid-area:is}.with-issue .phase>summary>:nth-child(5){grid-area:pr}
   .log li{grid-template-columns:1fr;gap:2px}
 }
-@media (prefers-reduced-motion:reduce){.chev{transition:none}}
+.bar.mini{width:120px;height:6px;flex:none;border-radius:3px}
+.lanetog{display:inline-flex;align-items:center;border:0;background:none;color:var(--done);padding:2px 6px 2px 0;cursor:pointer;font:16px/1 var(--mono)}
+.lanetog .lchev{display:inline-block;transition:transform .15s}
+.lanetog[aria-expanded="true"] .lchev{transform:rotate(90deg)}
+.lanebody[hidden]{display:none}
+.phase.nodetail>summary{cursor:default}
+.phase.nodetail>summary:hover{background:none}
+.phase.nodetail>summary .chev,.phase.nodetail>summary:hover .chev{color:var(--muted);opacity:.7}
+.gbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px}
+.segmented{display:inline-flex;border:1px solid var(--rule);border-radius:6px;overflow:hidden;background:var(--paper)}
+.segmented button{font:600 12px var(--body);border:0;background:var(--paper);color:var(--ink);padding:4px 12px;cursor:pointer}
+.segmented button+button{border-left:1px solid var(--rule)}
+.segmented button[aria-pressed="true"]{background:var(--accent);color:var(--paper)}
+@media (prefers-reduced-motion:reduce){.chev{transition:none}.lanetog .lchev{transition:none}}
 </style>
 <main id="app">
   <header>
@@ -218,6 +239,14 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
   let view = "list";
   try { view = localStorage.getItem("tb-view") === "kanban" ? "kanban" : "list"; } catch {}
   if (/(^|[#&])view=kanban/.test(location.hash)) view = "kanban";
+  // Graph orientation: vertical, horizontal (the default) or neutral (wrapped towards a square).
+  const ORIENTS = ["vertical", "horizontal", "neutral"];
+  let orient = "horizontal";
+  try { const o = localStorage.getItem("tb-orient"); if (ORIENTS.includes(o)) orient = o; } catch {}
+  // Lanes the reader has collapsed, keyed by wave and lane. Lives for this page view only.
+  const closedLanes = new Set();
+  // Lanes that have already been given their starting state (see waves()). Page view only.
+  const seenLanes = new Set();
   // The Issue column appears only when some phase on the board has an issue.
   let hasIssues = false;
   try {
@@ -289,14 +318,27 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
 
   const matches = (p) => (!statuses.size || statuses.has(p.status)) && (owner == null || (p.owner || "") === owner);
 
+  // Status bar segments. Hovering one shows its status name and count, e.g. "done (15)".
+  const segs = (counts, n) => STATUS.filter((s) => counts[s] && s !== "dropped")
+    .map((s) => `<span style="width:${(counts[s] / n) * 100}%;background:var(--${s})" data-tip="${LABEL[s]} (${counts[s]})"></span>`).join("");
+  const countsOf = (ps) => { const c = Object.fromEntries(STATUS.map((s) => [s, 0])); for (const p of ps) c[p.status]++; return c; };
+  // Small bar for one wave or lane: one equal slice per phase, in phase order,
+  // dropped excluded. Hovering a slice shows its status and how many phases in
+  // this wave or lane have that status, e.g. "done (3)".
+  const miniBar = (ps) => {
+    const live = ps.filter((p) => p.status !== "dropped"), counts = countsOf(live);
+    const slices = live.map((p) => `<span style="background:var(--${p.status})" data-tip="${LABEL[p.status]} (${counts[p.status]})"></span>`).join("");
+    return `<div class="bar mini slices" role="img" aria-label="${live.length} phases by status">${slices}</div>`;
+  };
+
   function summary(b) {
-    const all = phasesOf(b), n = all.filter(({ phase }) => phase.status !== "dropped").length || 1;
+    const all = phasesOf(b), live = all.filter(({ phase }) => phase.status !== "dropped"), n = live.length || 1;
     const counts = Object.fromEntries(STATUS.map((s) => [s, 0]));
     all.forEach(({ phase }) => counts[phase.status] = (counts[phase.status] || 0) + 1);
-    const bar = STATUS.filter((s) => counts[s] && s !== "dropped").map((s) => `<span style="width:${(counts[s] / n) * 100}%;background:var(--${s})" title="${LABEL[s]}: ${counts[s]}"></span>`).join("");
+    const bar = segs(counts, n);
     const chips = STATUS.filter((s) => counts[s]).map((s) =>
       `<button class="chip" data-status="${s}" aria-pressed="${statuses.has(s)}"><i style="background:var(--${s})"></i>${LABEL[s]} <b>${counts[s]}</b></button>`).join("");
-    return `<section class="panel" aria-label="Status summary"><div class="bar" role="img" aria-label="${all.length} phases by status">${bar}</div><div class="chips">${chips}${filtering() ? `<button class="chip" data-clear>show all</button>` : ""}</div>${ownerKey(all)}</section>`;
+    return `<section class="panel" aria-label="Status summary"><div class="bar" role="img" aria-label="${live.length} phases by status">${bar}</div><div class="chips">${chips}${filtering() ? `<button class="chip" data-clear>show all</button>` : ""}</div>${ownerKey(all)}</section>`;
   }
 
   // Owner key: every owner's glyph and id, with how many phases they hold.
@@ -317,8 +359,8 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
     }).join(", ") : `<span style="color:var(--muted)">none</span>`;
     const fields = [["Session", /^https:\/\//.test(String(phase.session || "").trim()) ? "" : phase.session], ["Requirements", phase.req], ["PR", (phase.pr || "").length > 60 ? phase.pr : ""], ["Review", phase.review], ["Notes", phase.notes]].filter(([, v]) => v);
     const body = fields.length ? fields.map(([h, v]) => `<div class="field"><h3>${h}</h3>${md(v)}</div>`).join("") : `<div class="field" style="color:var(--muted)">No details recorded.</div>`;
-    return `<details class="phase" id="${domId(phase.id)}" ${openIds.has(phase.id) ? "open" : ""}>
-      <summary>
+    return `<details class="phase${fields.length ? "" : " nodetail"}" id="${domId(phase.id)}" ${openIds.has(phase.id) ? "open" : ""}>
+      <summary${fields.length ? "" : ' aria-disabled="true"'}>
         <div class="pcell"><span class="chev" aria-hidden="true">▸</span><div><span class="pid">${esc(phase.id)}</span>${phase.owner ? ownerLink(phase) : ""}<span class="ptitle">${inline(phase.title)}</span></div></div>
         <div>${pill(phase.status)}${phase.note ? `<span class="snote">${inline(phase.note)}</span>` : ""}</div>
         <div class="deps">${deps}</div>
@@ -342,6 +384,12 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
       const cls = pct == null ? "" : pct === 0 ? "pct-none" : pct <= 50 ? "pct-low" : pct < 100 ? "pct-mid" : "pct-full";
       return `<span class="count ${cls}" title="${pct == null ? "" : Math.round(pct) + "% done"}">${done}/${live.length} done</span>`;
     };
+    // A lane starts collapsed when every phase in it is done, every phase is blocked,
+    // or every phase is dropped. Dropped phases are left out of the done and blocked tests.
+    const startsCollapsed = (ps) => {
+      const live = ps.filter((p) => p.status !== "dropped");
+      return !live.length || live.every((p) => p.status === "done") || live.every((p) => p.status === "blocked");
+    };
     return b.waves.map((w) => {
       const lanes = new Map();
       for (const p of w.phases) {
@@ -349,18 +397,34 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
         if (!lanes.has(k)) lanes.set(k, []);
         lanes.get(k).push(p);
       }
+      const laneKey = (lane) => JSON.stringify([w.id, lane]);
+      // Each lane takes its starting state the first time it is seen, whether or not a
+      // filter is showing it, so a refresh never collapses a lane the reader has opened.
+      for (const [lane, ps] of lanes) {
+        const key = laneKey(lane);
+        if (seenLanes.has(key)) continue;
+        seenLanes.add(key);
+        if (startsCollapsed(ps)) closedLanes.add(key);
+      }
       const groups = [...lanes].map(([lane, ps]) => ({ lane, ps, rows: ps.filter(matches) }))
         .filter((g) => !filtering() || g.rows.length);
       if (filtering() && !groups.length) return "";
-      const laneHead = (g, tag) => `<hr class="lanerule"><div class="wavehead lanehead"><${tag}>${g.lane ? `Lane ${esc(g.lane)}` : "No lane"}</${tag}>${tally(g.ps)}</div><hr class="lanerule">`;
-      const tables = groups.map((g, i) => `<div class="lanegroup">
+      const laneHead = (g, tag) => `<div class="wavehead lanehead split"><div class="whtitle"><button class="lanetog" type="button" data-lane-toggle="${esc(laneKey(g.lane))}" aria-expanded="${!closedLanes.has(laneKey(g.lane))}" aria-label="Toggle lane ${esc(g.lane || "without a lane")}"><span class="lchev" aria-hidden="true">▸</span></button><${tag}>${g.lane ? `Lane ${esc(g.lane)}` : "No lane"}</${tag}></div>${miniBar(g.ps)}${tally(g.ps)}</div>`;
+      const tables = groups.map((g) => {
+        const key = laneKey(g.lane);
+        return `<div class="lanegroup" data-lane="${esc(key)}">
+          <hr class="lanerule">
           ${laneHead(g, single ? "h2" : "h3")}
+          <div class="lanebody"${closedLanes.has(key) ? " hidden" : ""}>
+          <hr class="lanerule">
           ${cols}
           ${g.rows.map((p) => phaseRow(b, p, statusOf)).join("")}
-        </div>`).join("");
+          </div>
+        </div>`;
+      }).join("");
       const head = single
-        ? (groups.length ? "" : `<div class="wavehead"><h2>Phases</h2>${tally(w.phases)}</div>`)
-        : `<div class="wavehead"><span class="wid">${esc(w.id)}</span><h2>${inline(w.title || "Wave " + w.id)}</h2>${tally(w.phases)}</div>`;
+        ? (groups.length ? "" : `<div class="wavehead split"><div class="whtitle"><h2>Phases</h2></div>${miniBar(w.phases)}${tally(w.phases)}</div>`)
+        : `<div class="wavehead split"><div class="whtitle"><span class="wid">${esc(w.id)}</span><h2>${inline(w.title || "Wave " + w.id)}</h2></div>${miniBar(w.phases)}${tally(w.phases)}</div>`;
       return `<section class="panel" aria-label="Wave ${esc(w.id)}">
         ${head}
         ${w.notes ? `<div class="wavenotes">${md(w.notes)}</div>` : ""}
@@ -389,7 +453,7 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
   // Geometry comes precomputed from the CLI (ELK layered layout, stored as
   // b.layout). If it is missing or stale, fall back to a simple layering here.
   function graphLayout(b, all) {
-    const L = b.layout;
+    const L = (b.layouts && b.layouts[orient]) || (orient === "horizontal" ? b.layout : null);
     if (L && Array.isArray(L.nodes)) {
       const have = new Set(L.nodes.map((n) => keyOf(n.id)));
       const edges = new Set((L.edges || []).map((e) => keyOf(e.from) + ">" + keyOf(e.to)));
@@ -418,7 +482,7 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
       if (ci > 0) c.sort((a, z) => bary(a) - bary(z));
       c.forEach((p, i) => row.set(p.id, i));
     });
-    const W = 232, H = 44, GX = 44, GY = 14, PAD = 8;
+    const [W, H] = orient === "horizontal" ? [232, 44] : [120, 120], GX = 44, GY = 14, PAD = 8;
     const maxRows = Math.max(...cols.map((c) => c.length));
     const pos = new Map();
     const nodes = all.map((p) => {
@@ -485,11 +549,12 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
 
   const clip = (s, n) => s.length > n ? s.slice(0, Math.max(1, n - 1)) + "…" : s;
 
-  // Node label: "ID - title" as one flow of 11px mono text over two lines, the
-  // ID bold. Wraps at spaces; a word longer than a line is cut. Overflow on the
-  // second line ends in an ellipsis.
+  // Node label: "ID - title" as one flow of 11px mono text, the ID bold, wrapped
+  // at spaces into as many lines as the box holds (two in a horizontal box, up
+  // to five in a square). A word longer than a line runs on from the current line, even mid-word. Overflow on the last
+  // line ends in an ellipsis.
   const CH = 6.6; // JetBrains Mono advance at 11px
-  function labelLines(id, title, w) {
+  function labelLines(id, title, w, maxLines = 2) {
     const per = Math.max(8, Math.floor((w - 20) / CH));
     const words = (id + (title ? " - " + title : "")).split(/\s+/).filter(Boolean);
     const lines = [""];
@@ -498,27 +563,37 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
         const cur = lines[lines.length - 1];
         const room = per - cur.length - (cur ? 1 : 0);
         if (word.length <= room) { lines[lines.length - 1] = cur ? cur + " " + word : word; word = ""; }
-        else if (!cur) { lines[lines.length - 1] = word.slice(0, per); word = word.slice(per); lines.push(""); }
+        else if (word.length > per) {
+          // An identifier longer than a line starts on the current line and
+          // breaks where that line runs out, mid-word, not at the space before it.
+          if (room > 0) { lines[lines.length - 1] = (cur ? cur + " " : "") + word.slice(0, room); word = word.slice(room); }
+          if (word) lines.push("");
+        }
         else lines.push("");
-        if (lines.length > 2) break;
+        if (lines.length > maxLines) break;
       }
-      if (lines.length > 2) break;
+      if (lines.length > maxLines) break;
     }
-    const over = lines.length > 2;
-    const out = lines.slice(0, 2).filter((l, i) => l || i === 0);
-    if (over) out[1] = clip(out[1] + " …", per).replace(/ ?…$/, "…");
+    const over = lines.length > maxLines;
+    const out = lines.slice(0, maxLines).filter((l, i) => l || i === 0);
+    if (over) out[out.length - 1] = clip(out[out.length - 1] + " …", per).replace(/ ?…$/, "…");
     return out;
   }
   function labelSvg(id, title, n, reserve = 0) {
-    const lines = labelLines(id, title, n.w - reserve);
-    const pad = n.h / 2 - (lines.length === 1 ? -4 : 3.5);
+    // Lines are 15px apart. A horizontal box holds two. A neutral square holds
+    // three; a vertical square holds three to five, by its height. Squares
+    // start the label at the top-left, the same inset as the left edge.
+    const square = n.w === n.h;
+    const maxLines = orient === "neutral" ? 3 : square ? Math.max(3, Math.min(5, Math.floor((n.h - 14) / 15))) : 2;
+    const lines = labelLines(id, title, n.w - reserve, maxLines);
+    const top = square ? n.y + 18 : n.y + (n.h - (lines.length - 1) * 15) / 2 + 4;
     return lines.map((line, i) => {
-      const y = n.y + pad + i * 15;
+      const y = top + i * 15;
       let body = esc(line);
       if (i === 0) {
         const bold = line.slice(0, Math.min(line.length, id.length));
         body = `<tspan font-weight="700" fill="var(--ink)">${esc(bold)}</tspan>${esc(line.slice(bold.length))}`;
-      } else if (lines[0].length < id.length) {
+      } else if (i === 1 && lines[0].length < id.length) {
         const rest = id.slice(lines[0].length), bold = line.slice(0, Math.min(line.length, rest.length));
         body = `<tspan font-weight="700" fill="var(--ink)">${esc(bold)}</tspan>${esc(line.slice(bold.length))}`;
       }
@@ -526,6 +601,9 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
     }).join("");
   }
 
+  function orientToggle() {
+    return `<div class="segmented" role="group" aria-label="Graph orientation">${ORIENTS.map((o) => `<button type="button" data-orient="${o}" aria-pressed="${orient === o}">${o[0].toUpperCase() + o.slice(1)}</button>`).join("")}</div>`;
+  }
   function graph(b) {
     const all = phasesOf(b).map(({ phase }) => phase);
     if (!all.some((p) => p.deps.length)) { gl = null; return ""; }
@@ -538,8 +616,14 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
     const on = (id) => { const p = byKey.get(keyOf(id)); return !p || matches(p); };
     const waveOn = new Map(b.waves.map((w) => [w.id, w.phases.some(matches)]));
     const off = (hit) => (hit ? "" : " off");
+    // A wave box takes a muted tint of its status only when every phase in it
+    // shares that status; a mixed wave keeps the neutral fill.
+    const waveStatus = new Map(b.waves.map((w) => { const sts = new Set(w.phases.map((p) => p.status)); return [w.id, sts.size === 1 ? [...sts][0] : null]; }));
+    const groupPaint = (wave) => (waveStatus.get(wave)
+      ? `fill:color-mix(in srgb, var(--${waveStatus.get(wave)}) 12%, var(--paper));stroke:color-mix(in srgb, var(--${waveStatus.get(wave)}) 45%, var(--rule))`
+      : "fill:var(--soft);fill-opacity:.45;stroke:var(--rule)");
     const groups = (L.groups || []).map((g) => `<g class="gwave${off(waveOn.get(g.wave) !== false)}">
-      <rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="8" fill="var(--soft)" fill-opacity=".45" stroke="var(--rule)"/>
+      <rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="8" style="${groupPaint(g.wave)}"/>
       <text x="${g.x + 12}" y="${g.y + 19}" font-size="11" font-weight="600" fill="var(--muted)">${esc(clip(g.title ? `${g.wave} · ${g.title}` : g.wave, Math.floor((g.w - 24) / 6.6)))}</text></g>`).join("");
     const edges = (L.edges || []).map((e) => `<path class="gedge${off(e.from == null || (on(e.from) && on(e.to)))}" d="${edgePath(e.points)}" fill="none" stroke="var(--rule)" stroke-width="1.5" marker-end="url(#tb-arrow)"/>`).join("");
     const nodes = L.nodes.map((n) => {
@@ -552,7 +636,7 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
         </g>`;
     }).join("");
     const legend = STATUS.filter((s) => all.some((p) => p.status === s)).map((s) => `<span>${pill(s)}</span>`).join("");
-    return `<section class="panel" aria-label="Dependency graph"><h2>Dependency graph</h2>
+    return `<section class="panel" aria-label="Dependency graph"><div class="gbar"><h2>Dependency graph</h2>${orientToggle()}</div>
       <div class="gview${dimOthers ? " dim" : ""}" id="tb-gview"><svg role="img" aria-label="Phase dependency graph" data-engine="${esc(L.engine || "")}">
       <defs><marker id="tb-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--muted)"/></marker></defs>
       <g class="gcam" transform="scale(${MIN_READ})">${groups}${edges}${nodes}</g></svg>
@@ -672,7 +756,7 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
   }
   function meter(counts, total) {
     const n = total || 1;
-    return `<div class="bar" role="img" aria-label="${total} phases by status">${STATUS.filter((s) => counts[s] && s !== "dropped").map((s) => `<span style="width:${(counts[s] / n) * 100}%;background:var(--${s})" title="${LABEL[s]}: ${counts[s]}"></span>`).join("")}</div>`;
+    return `<div class="bar" role="img" aria-label="${total} phases by status">${segs(counts, n)}</div>`;
   }
   function boardsPanel(b) {
     const t = b.tree; if (!t || !t.children.length) return "";
@@ -713,6 +797,17 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
   }
 
   app.addEventListener("click", (e) => {
+    const sum = e.target.closest("summary");
+    if (sum && sum.parentElement.classList.contains("nodetail") && !e.target.closest("a,[data-jump]")) { e.preventDefault(); return; }
+    const lt = e.target.closest("[data-lane-toggle]");
+    if (lt) {
+      const key = lt.dataset.laneToggle, opening = closedLanes.has(key);
+      if (opening) closedLanes.delete(key); else closedLanes.add(key);
+      setLane(lt.closest(".lanegroup"), opening);
+      return;
+    }
+    const og = e.target.closest("[data-orient]");
+    if (og) { orient = og.dataset.orient; try { localStorage.setItem("tb-orient", orient); } catch {} render(); return; }
     const v = e.target.closest("[data-view]");
     if (v) { view = v.dataset.view; try { localStorage.setItem("tb-view", view); } catch {} render(); return; }
     const f = e.target.closest("[data-status],[data-owner],[data-clear],[data-gdim]");
@@ -726,12 +821,22 @@ h2{font:700 17px/1.3 var(--display);margin:0;text-wrap:balance}
     }
     if (e.target.id === "tb-expand" || e.target.id === "tb-collapse") {
       const open = e.target.id === "tb-expand";
-      app.querySelectorAll("details.phase").forEach((d) => { d.open = open; });
+      app.querySelectorAll(".lanegroup").forEach((g) => {
+        if (open) closedLanes.delete(g.dataset.lane); else closedLanes.add(g.dataset.lane);
+        setLane(g, open);
+      });
+      // No-detail phases have nothing to open, so they stay closed.
+      app.querySelectorAll("details.phase:not(.nodetail)").forEach((d) => { d.open = open; });
       return;
     }
     const j = e.target.closest("[data-jump]");
     if (j) { e.preventDefault(); jump(j.dataset.jump); }
   });
+  // Shows or hides one lane's rows; its header stays in view.
+  function setLane(group, open) {
+    group.querySelector(".lanebody").hidden = !open;
+    group.querySelector("[data-lane-toggle]").setAttribute("aria-expanded", String(open));
+  }
   // Tooltips drawn by the page: the artifact viewer does not show native
   // title tooltips. Hover, keyboard focus or a tap shows [data-tip].
   const tip = document.createElement("div");

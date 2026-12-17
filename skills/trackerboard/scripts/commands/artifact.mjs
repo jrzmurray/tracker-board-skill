@@ -39,6 +39,7 @@ export function createArtifactCommands({ boardName, out }) {
   function readRemote(name, from) {
     const remote = JSON.parse(fs.readFileSync(from, "utf8"));
     delete remote.layout; // derived; recomputed on every push
+    delete remote.layouts;
     delete remote.prStates; // derived presentation data, never canonical board state
     if (remote.name !== name) throw new B.BoardError(`document is board "${remote.name}", not "${name}"`);
     B.validate(remote);
@@ -202,6 +203,7 @@ export function createArtifactCommands({ boardName, out }) {
       if (sent.name !== name) throw new B.BoardError(`document is board "${sent.name}", not "${name}"`);
       const sentTree = opts.doc ? sent.tree : boardTree(name);
       delete sent.layout;
+      delete sent.layouts;
       delete sent.prStates;
       delete sent.tree;
       S.saveBase(name, sent);
